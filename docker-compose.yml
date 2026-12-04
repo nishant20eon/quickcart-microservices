@@ -1,0 +1,98 @@
+services:
+  customer-db:
+    image: postgres:17
+    environment: { POSTGRES_DB: customer_db, POSTGRES_USER: quickcart, POSTGRES_PASSWORD: quickcart }
+    ports: [ "5433:5432" ]
+    volumes: [ customer-data:/var/lib/postgresql/data ]
+    healthcheck: { test: [ "CMD-SHELL","pg_isready -U quickcart" ], interval: 5s, timeout: 3s, retries: 20 }
+  product-db:
+    image: postgres:17
+    environment: { POSTGRES_DB: product_db, POSTGRES_USER: quickcart, POSTGRES_PASSWORD: quickcart }
+    ports: [ "5434:5432" ]
+    volumes: [ product-data:/var/lib/postgresql/data ]
+    healthcheck: { test: [ "CMD-SHELL","pg_isready -U quickcart" ], interval: 5s, timeout: 3s, retries: 20 }
+  order-db:
+    image: postgres:17
+    environment: { POSTGRES_DB: order_db, POSTGRES_USER: quickcart, POSTGRES_PASSWORD: quickcart }
+    ports: [ "5435:5432" ]
+    volumes: [ order-data:/var/lib/postgresql/data ]
+    healthcheck: { test: [ "CMD-SHELL","pg_isready -U quickcart" ], interval: 5s, timeout: 3s, retries: 20 }
+  customer-service:
+    build: ./customer-service
+    environment: { DB_URL: jdbc:postgresql://customer-db:5432/customer_db, DB_USER: quickcart, DB_PASSWORD: quickcart, LOGSTASH_HOST: logstash }
+    ports: [ "8081:8081" ]
+    depends_on: { customer-db: { condition: service_healthy }, logstash: { condition: service_started } }
+  product-service:
+    build: ./product-service
+    environment: { DB_URL: jdbc:postgresql://product-db:5432/product_db, DB_USER: quickcart, DB_PASSWORD: quickcart, LOGSTASH_HOST: logstash }
+    ports: [ "8082:8082" ]
+    depends_on: { product-db: { condition: service_healthy }, logstash: { condition: service_started } }
+  notification-service:
+    build: ./notification-service
+    environment: { LOGSTASH_HOST: logstash }
+    ports: [ "8084:8084" ]
+    depends_on: { logstash: { condition: service_started } }
+  order-service:
+    build: ./order-service
+    environment:
+      DB_URL: jdbc:postgresql://order-db:5432/order_db
+      DB_USER: quickcart
+      DB_PASSWORD: quickcart
+      CUSTOMER_URL: http://customer-service:8081
+      PRODUCT_URL: http://product-service:8082
+      NOTIFICATION_URL: http://notification-service:8084
+      LOGSTASH_HOST: logstash
+    ports: [ "8083:8083" ]
+    depends_on:
+      order-db: { condition: service_healthy }
+      customer-service: { condition: service_started }
+      product-service: { condition: service_started }
+      notification-service: { condition: service_started }
+      logstash: { condition: service_started }
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.17.0
+    environment: { discovery.type: single-node, xpack.security.enabled: "false", ES_JAVA_OPTS: "-Xms512m -Xmx512m" }
+    ports: [ "9200:9200" ]
+    volumes: [ elastic-data:/usr/share/elasticsearch/data ]
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.17.0
+    environment: { ELASTICSEARCH_HOSTS: http://elasticsearch:9200 }
+    ports: [ "5601:5601" ]
+    depends_on: [ elasticsearch ]
+  logstash:
+    image: docker.elastic.co/logstash/logstash:8.17.0
+    volumes: [ "./observability/logstash/pipeline:/usr/share/logstash/pipeline:ro" ]
+    ports: [ "5000:5000" ]
+    depends_on: [ elasticsearch ]
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    volumes: [ "./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro" ]
+    ports: [ "9090:9090" ]
+    depends_on: [ customer-service,product-service,order-service,notification-service ]
+  grafana:
+    image: grafana/grafana:11.4.0
+    ports: [ "3000:3000" ]
+    environment: { GF_SECURITY_ADMIN_USER: admin, GF_SECURITY_ADMIN_PASSWORD: admin }
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+    depends_on: [ prometheus ]
+
+  jenkins:
+    build: ./jenkins
+    container_name: quickcart-jenkins
+    user: root
+    ports:
+      - "8088:8080"
+      - "50000:50000"
+    volumes:
+      - jenkins-data:/var/jenkins_home
+      - /var/run/docker.sock:/var/run/docker.sock
+    restart: unless-stopped
+volumes:
+  customer-data:
+  product-data:
+  order-data:
+  elastic-data:
+  grafana-data:
+  jenkins-data:
